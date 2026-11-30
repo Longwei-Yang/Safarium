@@ -1,0 +1,86 @@
+From 74ca5913a87db19323ebb3d928c54bb0941ee722 Mon Sep 17 00:00:00 2001
+From: Longwei Yang <19267252+Longwei-Yang@users.noreply.github.com>
+Date: Wed, 25 Nov 2026 17:28:23 -0500
+Subject: [PATCH 53/63] Safarium: one camera/microphone icon in the address
+ field
+
+While a page used the camera or microphone the address field showed two
+icons: the tab's red recording alert, which only shows state, and the
+grey media content-setting indicator, which opens its popover. The
+indicator now takes the alert's symbol (mic, or camera for video) and
+red tint, and the separate alert icon is left out, so one red icon shows
+the state and opens the popover. Blocked access keeps Chrome's grey
+blocked icon; background tabs keep their red alert.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../safarium_tab_bar_host_mac.mm              | 30 +++++++++++++++++--
+ 1 file changed, 28 insertions(+), 2 deletions(-)
+
+diff --git a/chrome/browser/ui/webui_browser/safarium_tab_bar_host_mac.mm b/chrome/browser/ui/webui_browser/safarium_tab_bar_host_mac.mm
+index aaa90ba97b..ea23d5f135 100644
+--- a/chrome/browser/ui/webui_browser/safarium_tab_bar_host_mac.mm
++++ b/chrome/browser/ui/webui_browser/safarium_tab_bar_host_mac.mm
+@@ -212,6 +212,14 @@ NSPoint ScreenPointForMouseEvent(NSEvent* event) {
+ // At most this many content-setting indicators fit next to the address.
+ constexpr size_t kMaxContentSettingIcons = 3;
+ 
++// Camera, microphone or both in use (the tab's red alert).
++bool IsCaptureAlert(int alert) {
++  const auto a = static_cast<tabs::TabAlert>(alert);
++  return alert >= 0 && (a == tabs::TabAlert::kMediaRecording ||
++                        a == tabs::TabAlert::kVideoRecording ||
++                        a == tabs::TabAlert::kAudioRecording);
++}
++
+ bool AlertTogglesMute(tabs::TabAlert alert) {
+   return alert == tabs::TabAlert::kAudioPlaying ||
+          alert == tabs::TabAlert::kAudioMuting;
+@@ -1346,6 +1354,9 @@ @implementation SafariumTabBarView {
+   // The current tab's alert (speaker, camera…), left of ↻/≡; -1 for none.
+   SafariumOverlayButton* _activeAlertButton;
+   int _activeAlert;
++  // The camera / microphone alert is shown by the media content-setting
++  // indicator instead (one red icon that opens its popover).
++  BOOL _alertInContentSetting;
+   // Content-setting indicators (pop-ups blocked, camera…), left of the
+   // alert; tag = ContentSettingItem::model_index.
+   NSMutableArray<SafariumOverlayButton*>* _contentSettingButtons;
+@@ -2084,7 +2095,7 @@ - (void)relayoutAnimated:(BOOL)animated {
+   // popover anchored to one stays put.
+   const BOOL showIndicators = !editing && hasPage;
+   NSMutableArray<SafariumOverlayButton*>* indicators = [NSMutableArray array];
+-  if (_activeAlert >= 0) {
++  if (_activeAlert >= 0 && !_alertInContentSetting) {
+     [indicators addObject:_activeAlertButton];
+   } else {
+     [self show:_activeAlertButton visible:NO animated:animated];
+@@ -3260,9 +3271,24 @@ - (void)setActiveAlert:(int)alert text:(NSString*)text {
+ - (void)setContentSettings:
+     (const std::vector<safarium::ContentSettingItem>&)items {
+   _contentSettingCount = std::min(items.size(), kMaxContentSettingIcons);
++  _alertInContentSetting = NO;
+   for (NSUInteger i = 0; i < _contentSettingCount; ++i) {
+     SafariumOverlayButton* button = _contentSettingButtons[i];
+-    [button setImage:ContentSettingImage(items[i])];
++    // While the page uses the camera or microphone, its indicator takes the
++    // red alert's symbol and colour, and the separate (unclickable) alert
++    // icon goes away: one icon shows the state and opens the popover.
++    using ImageType = toolbar_ui_api::mojom::ContentSettingImageType;
++    if (static_cast<ImageType>(items[i].image_type) ==
++            ImageType::kMediaStream &&
++        !items[i].blocked && IsCaptureAlert(_activeAlert)) {
++      const auto alert = static_cast<tabs::TabAlert>(_activeAlert);
++      [button setImage:Symbol(AlertSymbol(alert), 11, NSFontWeightMedium)];
++      button.contentTintColor = AlertTint(alert);
++      _alertInContentSetting = YES;
++    } else {
++      [button setImage:ContentSettingImage(items[i])];
++      button.contentTintColor = NSColor.secondaryLabelColor;
++    }
+     button.tag = items[i].model_index;
+     NSString* tip = base::SysUTF16ToNSString(items[i].tooltip);
+     button.toolTip = tip;
+-- 
+2.54.0 (Apple Git-157)
+

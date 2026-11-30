@@ -1,0 +1,53 @@
+From da5b31e51ab34298e2f79e9f240e81422b37c9cb Mon Sep 17 00:00:00 2001
+From: Longwei Yang <19267252+Longwei-Yang@users.noreply.github.com>
+Date: Thu, 26 Nov 2026 13:05:41 -0500
+Subject: [PATCH 61/63] Safarium: extension icons in the Customize Toolbar
+ palette
+
+An extension's icon loads the first time it's asked for and is blank
+until then. An extension that wasn't in the toolbar had never been
+asked, so its Customize Toolbar palette item was made with the blank
+icon, and the palette doesn't pick up a later change (it showed an empty
+circle). Each extension refresh now asks for every extension's icon, and
+the palette's copy is a plain image item like the other buttons.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../ui/webui_browser/safarium_tab_bar_host_mac.mm  | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/chrome/browser/ui/webui_browser/safarium_tab_bar_host_mac.mm b/chrome/browser/ui/webui_browser/safarium_tab_bar_host_mac.mm
+index 17885404e4..ab68e7049e 100644
+--- a/chrome/browser/ui/webui_browser/safarium_tab_bar_host_mac.mm
++++ b/chrome/browser/ui/webui_browser/safarium_tab_bar_host_mac.mm
+@@ -6635,6 +6635,14 @@ - (NSToolbarItem*)extensionItem:(NSToolbarItemIdentifier)identifier
+   NSImage* image = action ? [self imageForExtension:id]
+                           : Symbol(@"puzzlepiece.extension", 14,
+                                    NSFontWeightRegular);
++  if (!willBeInserted) {
++    // The Customize Toolbar palette: an image item like the others. It
++    // shows the icon as it is now and never updates, so the icons are
++    // loaded ahead of time (-refreshExtensionItems).
++    item.image = image;
++    item.bordered = YES;
++    return item;
++  }
+   NSButton* button = [NSButton buttonWithImage:image
+                                         target:self
+                                         action:@selector(runExtension:)];
+@@ -6797,6 +6805,12 @@ - (void)refreshExtensionItems {
+       item.image = image;
+     }
+   }
++  // An extension's icon loads when it's first asked for, and until then is
++  // blank. Ask for every extension's now, so that the Customize Toolbar
++  // palette (which can't update an icon once shown) has it.
++  for (const auto& id : extensions->GetToolbarViewModel()->GetAllActionIds()) {
++    [self imageForExtension:id];
++  }
+   if (_verticalTabs) {
+     // The sidebar's own layout decides which extensions it shows.
+     NSMutableDictionary<NSString*, NSButton*>* buttons =
+-- 
+2.54.0 (Apple Git-157)
+

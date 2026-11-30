@@ -1,0 +1,419 @@
+From 8a53cd5e53183df0e103a3b0020e708a747f4c20 Mon Sep 17 00:00:00 2001
+From: Longwei Yang <19267252+Longwei-Yang@users.noreply.github.com>
+Date: Thu, 26 Nov 2026 11:47:52 -0500
+Subject: [PATCH 54/63] Safarium: the Downloads button shows a download
+ starting and its progress
+
+When a download starts, the arrow in the Downloads button slides down out
+of its circle while the next one slides in, twice, so it is clear the
+download began. While downloads run, the circle becomes a progress ring:
+a faint track with the accent-coloured arc for the overall progress of
+the running downloads, or a spinning arc when a size is unknown. The
+button goes back to the plain symbol when they finish. Toolbar and
+sidebar buttons both show it (SafariumDownloadIndicator observes the
+profile's DownloadManager; the images are drawn at display time, so they
+follow light and dark mode).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ chrome/browser/ui/webui_browser/BUILD.gn      |   2 +
+ .../safarium_download_indicator.h             |  26 ++
+ .../safarium_download_indicator_mac.mm        | 255 ++++++++++++++++++
+ .../safarium_tab_bar_host_mac.mm              |  42 ++-
+ 4 files changed, 321 insertions(+), 4 deletions(-)
+ create mode 100644 chrome/browser/ui/webui_browser/safarium_download_indicator.h
+ create mode 100644 chrome/browser/ui/webui_browser/safarium_download_indicator_mac.mm
+
+diff --git a/chrome/browser/ui/webui_browser/BUILD.gn b/chrome/browser/ui/webui_browser/BUILD.gn
+index d3a779e5f7..31bf6ef1f6 100644
+--- a/chrome/browser/ui/webui_browser/BUILD.gn
++++ b/chrome/browser/ui/webui_browser/BUILD.gn
+@@ -131,6 +131,8 @@ source_set("impl") {
+       "safarium_content_setting_popover.mm",
+       "safarium_permission_prompt.h",
+       "safarium_permission_prompt_mac.mm",
++      "safarium_download_indicator.h",
++      "safarium_download_indicator_mac.mm",
+       "safarium_downloads_popover.h",
+       "safarium_downloads_popover.mm",
+       "safarium_root_view.cc",
+diff --git a/chrome/browser/ui/webui_browser/safarium_download_indicator.h b/chrome/browser/ui/webui_browser/safarium_download_indicator.h
+new file mode 100644
+index 0000000000..efe738b969
+--- /dev/null
++++ b/chrome/browser/ui/webui_browser/safarium_download_indicator.h
+@@ -0,0 +1,26 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Safarium: the Downloads button shows that a download started (the arrow
++// drops into the circle) and, while downloads run, their overall progress
++// as a ring around the arrow, as Safari's button does.
++
++#ifndef CHROME_BROWSER_UI_WEBUI_BROWSER_SAFARIUM_DOWNLOAD_INDICATOR_H_
++#define CHROME_BROWSER_UI_WEBUI_BROWSER_SAFARIUM_DOWNLOAD_INDICATOR_H_
++
++#import <AppKit/AppKit.h>
++
++class Profile;
++
++@interface SafariumDownloadIndicator : NSObject
++// `imageChanged` is called with the Downloads button's image whenever it
++// changes (nil: back to the plain symbol).
++- (instancetype)initWithProfile:(Profile*)profile
++                       baseSize:(CGFloat)pointSize
++                   imageChanged:(void (^)(NSImage* image))imageChanged;
++// Stops observing (the window is closing).
++- (void)invalidate;
++@end
++
++#endif  // CHROME_BROWSER_UI_WEBUI_BROWSER_SAFARIUM_DOWNLOAD_INDICATOR_H_
+diff --git a/chrome/browser/ui/webui_browser/safarium_download_indicator_mac.mm b/chrome/browser/ui/webui_browser/safarium_download_indicator_mac.mm
+new file mode 100644
+index 0000000000..eba6ae8b38
+--- /dev/null
++++ b/chrome/browser/ui/webui_browser/safarium_download_indicator_mac.mm
+@@ -0,0 +1,255 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#import "chrome/browser/ui/webui_browser/safarium_download_indicator.h"
++
++#include <cmath>
++#include <memory>
++#include <vector>
++
++#include "chrome/browser/download/download_item_model.h"
++#include "chrome/browser/profiles/profile.h"
++#include "components/download/content/public/all_download_item_notifier.h"
++#include "components/download/public/common/download_item.h"
++#include "content/public/browser/download_manager.h"
++
++namespace {
++
++using download::DownloadItem;
++
++// How long the arrow takes to drop into the circle and come back.
++constexpr CFTimeInterval kDropDuration = 0.9;
++// Indeterminate progress: one turn of the spinning arc.
++constexpr CFTimeInterval kSpinPeriod = 1.2;
++
++class Observer : public download::AllDownloadItemNotifier::Observer {
++ public:
++  explicit Observer(void (^changed)(DownloadItem* created))
++      : changed_(changed) {}
++  void OnManagerGoingDown(content::DownloadManager* manager) override {
++    changed_(nullptr);
++  }
++  void OnDownloadCreated(content::DownloadManager* manager,
++                         DownloadItem* item) override {
++    changed_(item);
++  }
++  void OnDownloadUpdated(content::DownloadManager* manager,
++                         DownloadItem* item) override {
++    changed_(nullptr);
++  }
++  void OnDownloadRemoved(content::DownloadManager* manager,
++                         DownloadItem* item) override {
++    changed_(nullptr);
++  }
++
++ private:
++  void (^changed_)(DownloadItem* created);
++};
++
++bool IsShown(DownloadItem* item) {
++  return !item->IsTransient() && !item->IsTemporary() &&
++         DownloadItemModel(item).ShouldShowInUi();
++}
++
++NSImage* TintedSymbol(NSString* name, CGFloat size, NSColor* color) {
++  NSImage* image = [NSImage imageWithSystemSymbolName:name
++                             accessibilityDescription:nil];
++  NSImageSymbolConfiguration* config = [[NSImageSymbolConfiguration
++      configurationWithPointSize:size
++                          weight:NSFontWeightMedium]
++      configurationByApplyingConfiguration:
++          [NSImageSymbolConfiguration
++              configurationWithPaletteColors:@[ color ]]];
++  return [image imageWithSymbolConfiguration:config];
++}
++
++}  // namespace
++
++@implementation SafariumDownloadIndicator {
++  std::unique_ptr<Observer> _observer;
++  std::unique_ptr<download::AllDownloadItemNotifier> _notifier;
++  void (^_imageChanged)(NSImage*);
++  CGFloat _pointSize;
++  NSSize _size;
++  BOOL _active;
++  double _progress;  // 0…1, or < 0 when some sizes are unknown.
++  CFTimeInterval _dropStart;  // 0: not dropping.
++  NSTimer* _timer;
++}
++
++- (instancetype)initWithProfile:(Profile*)profile
++                       baseSize:(CGFloat)pointSize
++                   imageChanged:(void (^)(NSImage* image))imageChanged {
++  if ((self = [super init])) {
++    _imageChanged = [imageChanged copy];
++    _pointSize = pointSize;
++    NSImage* base = [[NSImage imageWithSystemSymbolName:@"arrow.down.circle"
++                                accessibilityDescription:nil]
++        imageWithSymbolConfiguration:
++            [NSImageSymbolConfiguration
++                configurationWithPointSize:pointSize
++                                    weight:NSFontWeightMedium]];
++    _size = base.size;
++    __weak SafariumDownloadIndicator* weakSelf = self;
++    _observer = std::make_unique<Observer>(^(DownloadItem* created) {
++      [weakSelf downloadsChanged:created];
++    });
++    if (content::DownloadManager* manager = profile->GetDownloadManager()) {
++      _notifier = std::make_unique<download::AllDownloadItemNotifier>(
++          manager, _observer.get());
++    }
++  }
++  return self;
++}
++
++- (void)invalidate {
++  _notifier.reset();
++  [_timer invalidate];
++  _timer = nil;
++}
++
++- (void)dealloc {
++  [self invalidate];
++}
++
++- (void)downloadsChanged:(DownloadItem*)created {
++  if (created && created->GetState() == DownloadItem::IN_PROGRESS &&
++      IsShown(created)) {
++    _dropStart = CACurrentMediaTime();  // A new download: drop the arrow.
++  }
++  // Overall progress of the downloads still running.
++  content::DownloadManager::DownloadVector items;
++  if (_notifier && _notifier->GetManager()) {
++    _notifier->GetManager()->GetAllDownloads(&items);
++  }
++  int64_t received = 0;
++  int64_t total = 0;
++  bool unknown = false;
++  bool active = false;
++  for (DownloadItem* item : items) {
++    if (item->GetState() != DownloadItem::IN_PROGRESS || !IsShown(item)) {
++      continue;
++    }
++    active = true;
++    if (item->GetTotalBytes() <= 0) {
++      unknown = true;
++    }
++    received += item->GetReceivedBytes();
++    total += item->GetTotalBytes();
++  }
++  _active = active;
++  _progress = unknown || total <= 0
++                  ? -1
++                  : std::clamp(double(received) / double(total), 0.0, 1.0);
++  [self updateTimer];
++  [self redraw];
++}
++
++- (BOOL)animating {
++  return _dropStart > 0 || (_active && _progress < 0);
++}
++
++- (void)updateTimer {
++  if ([self animating] && !_timer) {
++    __weak SafariumDownloadIndicator* weakSelf = self;
++    _timer = [NSTimer scheduledTimerWithTimeInterval:1.0 / 60
++                                             repeats:YES
++                                               block:^(NSTimer* timer) {
++                                                 [weakSelf tick];
++                                               }];
++    [NSRunLoop.currentRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
++  } else if (![self animating] && _timer) {
++    [_timer invalidate];
++    _timer = nil;
++  }
++}
++
++- (void)tick {
++  if (_dropStart > 0 && CACurrentMediaTime() - _dropStart > kDropDuration) {
++    _dropStart = 0;
++  }
++  [self updateTimer];
++  [self redraw];
++}
++
++- (void)redraw {
++  if (!_active && _dropStart == 0) {
++    _imageChanged(nil);  // The plain symbol.
++    return;
++  }
++  // A new download: the arrow slides down out of the circle while the next
++  // one slides in from the top, twice (inside the circle, so nothing leaves
++  // the button).
++  double slide = -1;  // < 0: no slide.
++  if (_dropStart > 0) {
++    const double t = std::clamp(
++        (CACurrentMediaTime() - _dropStart) / kDropDuration, 0.0, 1.0);
++    const double phase = std::fmod(t * 2, 1.0);
++    slide = t >= 1 ? -1 : phase * phase * (3 - 2 * phase);  // Smoothstep.
++  }
++  const double spin =
++      std::fmod(CACurrentMediaTime(), kSpinPeriod) / kSpinPeriod;
++  const BOOL active = _active;
++  const double progress = _progress;
++  const CGFloat pointSize = _pointSize;
++  const NSSize size = _size;
++  NSImage* image = [NSImage
++       imageWithSize:size
++             flipped:NO
++      drawingHandler:^BOOL(NSRect rect) {
++        const NSPoint center = NSMakePoint(NSMidX(rect), NSMidY(rect));
++        const CGFloat line = 1.5;
++        // The symbol's circle.
++        const CGFloat diameter = MIN(size.width, size.height) - line - 0.5;
++        const NSRect circle =
++            NSMakeRect(center.x - diameter / 2, center.y - diameter / 2,
++                       diameter, diameter);
++        // The circle: the plain outline, or a faint track under the
++        // progress arc.
++        NSBezierPath* track = [NSBezierPath bezierPathWithOvalInRect:circle];
++        track.lineWidth = line;
++        [(active ? [NSColor.labelColor colorWithAlphaComponent:0.22]
++                 : NSColor.labelColor) setStroke];
++        [track stroke];
++        if (active) {
++          NSBezierPath* arc = [NSBezierPath bezierPath];
++          arc.lineWidth = line + 0.6;
++          arc.lineCapStyle = NSLineCapStyleRound;
++          // Clockwise from 12 o'clock (AppKit angles run counter-clockwise).
++          const CGFloat start = progress >= 0 ? 90 : 90 - 360 * spin;
++          const CGFloat sweep = progress >= 0 ? 360 * MAX(progress, 0.03) : 90;
++          [arc appendBezierPathWithArcWithCenter:center
++                                          radius:diameter / 2
++                                      startAngle:start
++                                        endAngle:start - sweep
++                                       clockwise:YES];
++          [NSColor.controlAccentColor setStroke];
++          [arc stroke];
++        }
++        NSImage* arrow =
++            TintedSymbol(@"arrow.down", pointSize * 0.68, NSColor.labelColor);
++        const NSSize a = arrow.size;
++        const NSRect at = NSMakeRect(center.x - a.width / 2,
++                                     center.y - a.height / 2, a.width,
++                                     a.height);
++        if (slide < 0) {
++          [arrow drawInRect:at];
++        } else {
++          // Clipped to the inside of the circle.
++          [NSGraphicsContext saveGraphicsState];
++          [[NSBezierPath
++              bezierPathWithOvalInRect:NSInsetRect(circle, line, line)] addClip];
++          const CGFloat travel = diameter;
++          [arrow drawInRect:NSOffsetRect(at, 0, -travel * slide)];
++          [arrow drawInRect:NSOffsetRect(at, 0, travel * (1 - slide))];
++          [NSGraphicsContext restoreGraphicsState];
++        }
++        return YES;
++      }];
++  image.accessibilityDescription =
++      active ? @"Downloads (downloading)" : @"Downloads";
++  _imageChanged(image);
++}
++
++@end
+diff --git a/chrome/browser/ui/webui_browser/safarium_tab_bar_host_mac.mm b/chrome/browser/ui/webui_browser/safarium_tab_bar_host_mac.mm
+index ea23d5f135..ee97e9421a 100644
+--- a/chrome/browser/ui/webui_browser/safarium_tab_bar_host_mac.mm
++++ b/chrome/browser/ui/webui_browser/safarium_tab_bar_host_mac.mm
+@@ -32,6 +32,7 @@
+ #include "chrome/browser/ui/content_settings/content_setting_image_model.h"
+ #import "chrome/browser/ui/webui_browser/safarium_bookmark_panel.h"
+ #import "chrome/browser/ui/webui_browser/safarium_content_setting_popover.h"
++#import "chrome/browser/ui/webui_browser/safarium_download_indicator.h"
+ #import "chrome/browser/ui/webui_browser/safarium_downloads_popover.h"
+ #include "chrome/browser/ui/webui_browser/safarium_root_view.h"
+ #include "chrome/browser/ui/webui_browser/safarium_tab_bar_controller.h"
+@@ -5613,6 +5614,9 @@ @implementation SafariumToolbarController {
+   __weak NSToolbarItem* _reloadItem;
+   __weak NSToolbarItem* _tabsItem;
+   __weak SafariumSidebarView* _sidebar;
++  // Downloads button: drop animation and progress ring (nil image: plain).
++  SafariumDownloadIndicator* _downloadIndicator;
++  NSImage* _downloadsImage;
+   NSMutableDictionary<NSString*, NSButton*>* _sidebarExtensionButtons;
+   NSMutableDictionary<NSString*, NSButton*>* _sidebarCommandButtons;
+   SafariumSidebarPalette* _sidebarPalette;  // Edit-mode item palette.
+@@ -5657,9 +5661,33 @@ - (instancetype)initWithTabView:(SafariumTabBarView*)tabView
+ 
+ - (void)setController:(safarium::TabBarController*)controller {
+   _controller = controller;
++  [_downloadIndicator invalidate];
++  _downloadIndicator = nil;
++  if (controller && controller->GetProfile()) {
++    __weak SafariumToolbarController* weakSelf = self;
++    _downloadIndicator = [[SafariumDownloadIndicator alloc]
++        initWithProfile:controller->GetProfile()
++               baseSize:14
++           imageChanged:^(NSImage* image) {
++             [weakSelf setDownloadsImage:image];
++           }];
++  }
++}
++
++// The Downloads button's image in the toolbar and the sidebar (nil: the
++// plain symbol).
++- (void)setDownloadsImage:(NSImage*)image {
++  _downloadsImage = image;
++  NSImage* shown = image ?: Symbol(@"arrow.down.circle", 14, NSFontWeightMedium);
++  const NSUInteger index = [self indexOfToolbarItem:kDownloadsItem];
++  if (index != NSNotFound) {
++    _toolbar.items[index].image = shown;
++  }
++  _sidebar.downloads.image = shown;
+ }
+ 
+ - (void)dealloc {
++  [_downloadIndicator invalidate];
+   if (_extensionClickMonitor) {
+     [NSEvent removeMonitor:_extensionClickMonitor];
+   }
+@@ -6304,6 +6332,8 @@ - (void)applyWindowChrome {
+ }
+ 
+ - (void)uninstall {
++  [_downloadIndicator invalidate];
++  _downloadIndicator = nil;
+   [NSNotificationCenter.defaultCenter removeObserver:self name:nil object:_window];
+   ++_overviewTransition;
+   [_downloadsPopover close];
+@@ -6427,10 +6457,14 @@ - (NSToolbarItem*)toolbar:(NSToolbar*)toolbar
+                      action:@selector(newTab:)];
+   }
+   if ([identifier isEqualToString:kDownloadsItem]) {
+-    return [self buttonItem:identifier
+-                      label:@"Downloads"
+-                     symbol:@"arrow.down.circle"
+-                     action:@selector(toggleDownloads:)];
++    NSToolbarItem* item = [self buttonItem:identifier
++                                     label:@"Downloads"
++                                    symbol:@"arrow.down.circle"
++                                    action:@selector(toggleDownloads:)];
++    if (_downloadsImage) {
++      item.image = _downloadsImage;  // A download is running.
++    }
++    return item;
+   }
+   if ([identifier hasPrefix:kExtensionItemPrefix]) {
+     return [self extensionItem:identifier willBeInserted:flag];
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,0 +1,101 @@
+From f7cd6ba21f0023d323a96020f6915c21d02463be Mon Sep 17 00:00:00 2001
+From: Longwei Yang <19267252+Longwei-Yang@users.noreply.github.com>
+Date: Thu, 26 Nov 2026 12:43:31 -0500
+Subject: [PATCH 60/63] Safarium: sidebar buttons as wide as the toolbar's
+
+NSToolbar makes each button its symbol's width plus 15pt, at least 36pt,
+and Back/Forward a segmented pair of 44pt each, with the capsule just
+around them. The sidebar used 32pt squares with 2pt of padding, so its
+capsules came out narrower. It now sizes its buttons the same way
+(measured from the toolbar's items through accessibility), and the
+vertical centring pads symbols only above or below so their width stays
+the symbol's. With the wider buttons the default first line no longer
+holds Reload and New Tab next to Back/Forward; they wrap to their own
+line, as a toolbar row does.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../safarium_tab_bar_host_mac.mm              | 37 +++++++++++++------
+ 1 file changed, 25 insertions(+), 12 deletions(-)
+
+diff --git a/chrome/browser/ui/webui_browser/safarium_tab_bar_host_mac.mm b/chrome/browser/ui/webui_browser/safarium_tab_bar_host_mac.mm
+index 7858aa75a0..17885404e4 100644
+--- a/chrome/browser/ui/webui_browser/safarium_tab_bar_host_mac.mm
++++ b/chrome/browser/ui/webui_browser/safarium_tab_bar_host_mac.mm
+@@ -122,20 +122,20 @@ NSPoint ScreenPointForMouseEvent(NSEvent* event) {
+ 
+ // NSToolbar centres an image on its alignment rect (for a symbol, the box
+ // it shares with text, so symbols line up like letters), while a button
+-// centres the whole image. This pads `image` so that both agree.
++// centres the whole image. This pads `image` above or below so that both
++// agree vertically (across, they differ by a quarter point at most, and the
++// width stays the symbol's, which sizes its button: SidebarButtonWidth).
+ NSImage* CenteredOnAlignmentRect(NSImage* image) {
+   const NSSize size = image.size;
+   const NSRect alignment = image.alignmentRect;
+   if (NSIsEmptyRect(alignment)) {
+     return image;
+   }
+-  const CGFloat cx = NSMidX(alignment);
+   const CGFloat cy = NSMidY(alignment);
+-  const NSSize padded = NSMakeSize(2 * MAX(cx, size.width - cx),
+-                                   2 * MAX(cy, size.height - cy));
+-  const NSRect target = NSMakeRect(padded.width / 2 - cx,
+-                                   padded.height / 2 - cy, size.width,
+-                                   size.height);
++  const NSSize padded =
++      NSMakeSize(size.width, 2 * MAX(cy, size.height - cy));
++  const NSRect target =
++      NSMakeRect(0, padded.height / 2 - cy, size.width, size.height);
+   NSImage* result = [NSImage imageWithSize:padded
+                                    flipped:NO
+                             drawingHandler:^BOOL(NSRect rect) {
+@@ -164,6 +164,16 @@ NSPoint ScreenPointForMouseEvent(NSEvent* event) {
+                       configurationWithScale:NSImageSymbolScaleLarge]]]);
+ }
+ 
++// A sidebar button's width, as NSToolbar sizes its buttons: the symbol's
++// width plus 15pt, at least 36pt (round when alone); Back and Forward are a
++// segmented pair of 44pt each. (Measured on the toolbar's items.)
++CGFloat SidebarButtonWidth(NSButton* button, BOOL navigation) {
++  if (navigation) {
++    return 44;
++  }
++  return MAX(kControlHeight, std::ceil(button.image.size.width) + 15);
++}
++
+ // Chrome's tab alert (TabAlertController) drawn the Safari way: an SF Symbol
+ // and tint. Returns nil for alerts Safarium has no use for (Gemini, AI
+ // features, which are switched off).
+@@ -5314,7 +5324,9 @@ - (void)layout {
+   const CGFloat width = NSWidth(self.bounds);
+   constexpr CGFloat inset = 10;
+   constexpr CGFloat gap = 6;      // Between groups and lines.
+-  constexpr CGFloat padding = 2;  // Inside a group, around its buttons.
++  // Inside a group, above and below its buttons (across, they fill the
++  // capsule, as in the toolbar).
++  constexpr CGFloat padding = 2;
+   const CGFloat size = kControlHeight;
+   const CGFloat button = size - 2 * padding;
+   NSWindow* window = self.window;
+@@ -5354,12 +5366,13 @@ - (void)layout {
+       SafariumSidebarSegment* segment = _rows[r][s];
+       NSView* view = _rowViews[r][s];
+       if (segment.kind == kSidebarSegmentGroup) {
+-        CGFloat bx = padding;
++        CGFloat bx = 0;
+         for (NSButton* b in segment.buttons) {
+-          b.frame = NSMakeRect(bx, padding, button, button);
+-          bx += button;
++          const CGFloat w = SidebarButtonWidth(b, b == _back || b == _forward);
++          b.frame = NSMakeRect(bx, padding, w, button);
++          bx += w;
+         }
+-        elements.push_back({view, bx + padding, NO, YES});
++        elements.push_back({view, bx, NO, YES});
+         hasGroup = YES;
+       } else {
+         view.hidden = !_editing;
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,0 +1,142 @@
+From 1c306f583ba28735a1e56fcc187fc14841571e05 Mon Sep 17 00:00:00 2001
+From: Longwei Yang <19267252+Longwei-Yang@users.noreply.github.com>
+Date: Thu, 26 Nov 2026 11:53:10 -0500
+Subject: [PATCH 55/63] Safarium: Downloads button arrow centred in its
+ progress ring
+
+The arrow was the SF Symbol drawn into the button image, which lands
+about half a point up and left of the image's centre, while the ring was
+drawn around the exact centre, so the arrow sat off-centre in the ring.
+The circle and arrow are now drawn as paths around the centre, sized to
+match arrow.down.circle (15pt circle, 1.4pt stroke, 6.25 x 7.2pt arrow),
+so they line up with the plain symbol and with the progress arc.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../safarium_download_indicator_mac.mm        | 77 ++++++++++---------
+ 1 file changed, 42 insertions(+), 35 deletions(-)
+
+diff --git a/chrome/browser/ui/webui_browser/safarium_download_indicator_mac.mm b/chrome/browser/ui/webui_browser/safarium_download_indicator_mac.mm
+index eba6ae8b38..376fe32e4e 100644
+--- a/chrome/browser/ui/webui_browser/safarium_download_indicator_mac.mm
++++ b/chrome/browser/ui/webui_browser/safarium_download_indicator_mac.mm
+@@ -52,16 +52,27 @@ bool IsShown(DownloadItem* item) {
+          DownloadItemModel(item).ShouldShowInUi();
+ }
+ 
+-NSImage* TintedSymbol(NSString* name, CGFloat size, NSColor* color) {
+-  NSImage* image = [NSImage imageWithSystemSymbolName:name
+-                             accessibilityDescription:nil];
+-  NSImageSymbolConfiguration* config = [[NSImageSymbolConfiguration
+-      configurationWithPointSize:size
+-                          weight:NSFontWeightMedium]
+-      configurationByApplyingConfiguration:
+-          [NSImageSymbolConfiguration
+-              configurationWithPaletteColors:@[ color ]]];
+-  return [image imageWithSymbolConfiguration:config];
++// The Downloads symbol (arrow.down.circle at 14pt medium) drawn as paths
++// around `center`, so the arrow, the circle and the progress ring are
++// centred exactly (the symbol image itself lands about half a point off
++// centre when drawn into the button image). Sizes measured from the
++// symbol: circle 15pt across with a 1.4pt stroke, arrow 6.25 x 7.2pt.
++constexpr CGFloat kCircleRadius = 6.8;
++constexpr CGFloat kLineWidth = 1.4;
++
++NSBezierPath* ArrowPath(NSPoint center) {
++  const CGFloat half = 3.125 - kLineWidth / 2;  // Head half-width.
++  const CGFloat reach = 3.62 - kLineWidth / 2;  // Tip / tail from centre.
++  NSBezierPath* path = [NSBezierPath bezierPath];
++  [path moveToPoint:NSMakePoint(center.x, center.y + reach)];
++  [path lineToPoint:NSMakePoint(center.x, center.y - reach)];
++  [path moveToPoint:NSMakePoint(center.x - half, center.y - reach + half)];
++  [path lineToPoint:NSMakePoint(center.x, center.y - reach)];
++  [path lineToPoint:NSMakePoint(center.x + half, center.y - reach + half)];
++  path.lineWidth = kLineWidth + 0.1;
++  path.lineCapStyle = NSLineCapStyleRound;
++  path.lineJoinStyle = NSLineJoinStyleRound;
++  return path;
+ }
+ 
+ }  // namespace
+@@ -192,57 +203,53 @@ - (void)redraw {
+       std::fmod(CACurrentMediaTime(), kSpinPeriod) / kSpinPeriod;
+   const BOOL active = _active;
+   const double progress = _progress;
+-  const CGFloat pointSize = _pointSize;
+   const NSSize size = _size;
+   NSImage* image = [NSImage
+        imageWithSize:size
+              flipped:NO
+       drawingHandler:^BOOL(NSRect rect) {
+         const NSPoint center = NSMakePoint(NSMidX(rect), NSMidY(rect));
+-        const CGFloat line = 1.5;
+-        // The symbol's circle.
+-        const CGFloat diameter = MIN(size.width, size.height) - line - 0.5;
+-        const NSRect circle =
+-            NSMakeRect(center.x - diameter / 2, center.y - diameter / 2,
+-                       diameter, diameter);
++        NSColor* label = NSColor.labelColor;
+         // The circle: the plain outline, or a faint track under the
+         // progress arc.
+-        NSBezierPath* track = [NSBezierPath bezierPathWithOvalInRect:circle];
+-        track.lineWidth = line;
+-        [(active ? [NSColor.labelColor colorWithAlphaComponent:0.22]
+-                 : NSColor.labelColor) setStroke];
+-        [track stroke];
++        NSBezierPath* circle = [NSBezierPath
++            bezierPathWithOvalInRect:NSMakeRect(center.x - kCircleRadius,
++                                                center.y - kCircleRadius,
++                                                2 * kCircleRadius,
++                                                2 * kCircleRadius)];
++        circle.lineWidth = kLineWidth;
++        [(active ? [label colorWithAlphaComponent:0.22] : label) setStroke];
++        [circle stroke];
+         if (active) {
+           NSBezierPath* arc = [NSBezierPath bezierPath];
+-          arc.lineWidth = line + 0.6;
++          arc.lineWidth = kLineWidth + 0.6;
+           arc.lineCapStyle = NSLineCapStyleRound;
+           // Clockwise from 12 o'clock (AppKit angles run counter-clockwise).
+           const CGFloat start = progress >= 0 ? 90 : 90 - 360 * spin;
+           const CGFloat sweep = progress >= 0 ? 360 * MAX(progress, 0.03) : 90;
+           [arc appendBezierPathWithArcWithCenter:center
+-                                          radius:diameter / 2
++                                          radius:kCircleRadius
+                                       startAngle:start
+                                         endAngle:start - sweep
+                                        clockwise:YES];
+           [NSColor.controlAccentColor setStroke];
+           [arc stroke];
+         }
+-        NSImage* arrow =
+-            TintedSymbol(@"arrow.down", pointSize * 0.68, NSColor.labelColor);
+-        const NSSize a = arrow.size;
+-        const NSRect at = NSMakeRect(center.x - a.width / 2,
+-                                     center.y - a.height / 2, a.width,
+-                                     a.height);
++        [label setStroke];
+         if (slide < 0) {
+-          [arrow drawInRect:at];
++          [ArrowPath(center) stroke];
+         } else {
+           // Clipped to the inside of the circle.
+           [NSGraphicsContext saveGraphicsState];
++          const CGFloat inner = kCircleRadius - kLineWidth / 2;
+           [[NSBezierPath
+-              bezierPathWithOvalInRect:NSInsetRect(circle, line, line)] addClip];
+-          const CGFloat travel = diameter;
+-          [arrow drawInRect:NSOffsetRect(at, 0, -travel * slide)];
+-          [arrow drawInRect:NSOffsetRect(at, 0, travel * (1 - slide))];
++              bezierPathWithOvalInRect:NSMakeRect(center.x - inner,
++                                                  center.y - inner, 2 * inner,
++                                                  2 * inner)] addClip];
++          const CGFloat travel = 2 * kCircleRadius;
++          [ArrowPath(NSMakePoint(center.x, center.y - travel * slide)) stroke];
++          [ArrowPath(NSMakePoint(center.x, center.y + travel * (1 - slide)))
++              stroke];
+           [NSGraphicsContext restoreGraphicsState];
+         }
+         return YES;
+-- 
+2.54.0 (Apple Git-157)
+

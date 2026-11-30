@@ -32,7 +32,7 @@ The interface and its animations will keep being refined.
 
 ![Vertical tabs](docs/screenshots/vertical.png)
 
-**Customizable sidebar toolbar.** Right-click an empty part of the sidebar and choose **Customize Toolbar…**. Drag buttons in from the palette, move them, or drag them out. A space starts a new group, a flexible space pushes what follows to the right, and dropping below the buttons starts a new row. The horizontal toolbar keeps its own layout through the standard macOS **Customize Toolbar…** sheet.
+**Customizable sidebar toolbar.** Right-click an empty part of the sidebar and choose **Customize Toolbar…**. Drag buttons in from the palette, move them, or drag them out. A space starts a new group, a flexible space pushes what follows to the right, and dropping below the buttons starts a new row. The sidebar's buttons have the same size and colour as the horizontal toolbar's, and a group too wide for the sidebar continues on the next line. The horizontal toolbar keeps its own layout through the standard macOS **Customize Toolbar…** sheet.
 
 ![Customizing the sidebar toolbar](docs/screenshots/customize.png)
 
@@ -52,13 +52,15 @@ The interface and its animations will keep being refined.
 
 **Reopen your last session.** History › Reopen All Windows from Last Session brings back the windows and tabs from before you quit, or from before a crash.
 
+**Downloads button.** When a download starts, the arrow in the Downloads button drops down. While downloads run, the button's circle fills in the accent colour as they progress; if a download's size is unknown, a segment of it spins instead.
+
 **Downloads on quit.** Quitting or closing the last window while a download is in progress asks first.
 
 **Crashed tabs.** If a tab's page crashes, the tab shows Chrome's "Aw, Snap!" page with a Reload button.
 
 **Tab status.** A tab playing sound shows a speaker; click it to mute or unmute the tab. Tabs using the camera, microphone or screen sharing show a red indicator, and picture-in-picture and connected devices have their own icons.
 
-**Site permissions.** When a site asks for your location, notifications, camera, microphone or similar, the request opens in a popover under the address field (beside the current tab in the sidebar), with Chrome's choices: allow while visiting the site, allow this time, or never allow. Indicators in the address field show what the page is using or was blocked from (pop-ups, location, camera and microphone, notifications…); click one to see what happened and change the setting. Chrome's other popups (saving passwords and addresses, zoom, QR code, sharing, extension dialogs) appear centered over the page.
+**Site permissions.** When a site asks for your location, notifications, camera, microphone or similar, the request opens in a popover under the address field (beside the current tab in the sidebar), with Chrome's choices: allow while visiting the site, allow this time, or never allow. Indicators in the address field show what the page is using or was blocked from (pop-ups, location, camera and microphone, notifications…); click one to see what happened and change the setting. A page using the camera, the microphone or both shows one red icon there. Chrome's other popups (saving passwords and addresses, zoom, QR code, sharing, extension dialogs) appear centered over the page.
 
 **Updates.** Safarium › Check for Updates… looks for a newer release here on GitHub, shows its notes in a sheet on the browser window and installs it: the DMG is downloaded and checked against the SHA-256 GitHub publishes, then Safarium quits, replaces itself and reopens with your windows and tabs. Safarium also checks once a day and only speaks up when there is something new; "Skip This Version" silences one release.
 
@@ -82,7 +84,7 @@ Safarium runs on Apple silicon Macs with macOS 26 or later. It is built and test
 
    Right-click › Open no longer bypasses this check on macOS 15 and later.
 
-To update, use Safarium › Check for Updates… (from the first release that has it, fix6 on). For older copies, quit Safarium and replace the app with the one from the newer DMG, then repeat step 3 for the new copy. Bookmarks, history, passwords and extensions are stored in `~/Library/Application Support/Safarium` and are kept. Safarium encrypts cookies and checks its settings with a key in the "Safarium Safe Storage" keychain item. Up to fix8 the app was signed ad hoc, so macOS asked again for that item after every update. If you choose **Always Allow** once for a build signed with the certificate, later builds signed with the same certificate keep that permission. When macOS asks, choose **Always Allow**.
+To update, use Safarium › Check for Updates… (from the first release that has it, fix6 on). For older copies, quit Safarium and replace the app with the one from the newer DMG, then repeat step 3 for the new copy. Bookmarks, history, passwords and extensions are stored in `~/Library/Application Support/Safarium` and are kept. Safarium encrypts cookies and checks its settings with a key in the "Safarium Safe Storage" keychain item. Because Safarium has no Apple Developer Team ID, macOS asks for permission to use that item again after each update, even though every release is signed with the same certificate. Choose **Always Allow**.
 
 ## Limitations
 

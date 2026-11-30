@@ -1,0 +1,224 @@
+From a621a29f38a50de21bfaa4ae77bab159fc34f342 Mon Sep 17 00:00:00 2001
+From: Longwei Yang <19267252+Longwei-Yang@users.noreply.github.com>
+Date: Thu, 26 Nov 2026 12:32:48 -0500
+Subject: [PATCH 59/63] Safarium: sidebar symbols in the toolbar's colours
+
+The toolbar draws its symbols in full black (white when dark); the
+sidebar used the label colour, a little lighter. Sidebar buttons now use
+the text colour, and when disabled a share of it that, after the
+button's own dimming, comes out as light as the toolbar's disabled
+symbols. With both places drawing alike, the Downloads animation goes
+back to one image.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../safarium_download_indicator.h             |  9 ++-
+ .../safarium_download_indicator_mac.mm        | 33 ++++-------
+ .../safarium_tab_bar_host_mac.mm              | 57 ++++++++++++++-----
+ 3 files changed, 58 insertions(+), 41 deletions(-)
+
+diff --git a/chrome/browser/ui/webui_browser/safarium_download_indicator.h b/chrome/browser/ui/webui_browser/safarium_download_indicator.h
+index 064e234ed3..36812c5539 100644
+--- a/chrome/browser/ui/webui_browser/safarium_download_indicator.h
++++ b/chrome/browser/ui/webui_browser/safarium_download_indicator.h
+@@ -14,13 +14,12 @@
+ class Profile;
+ 
+ @interface SafariumDownloadIndicator : NSObject
+-// `imageChanged` is called with the Downloads button's images, for the
+-// toolbar and for the sidebar, whenever they change (nil: back to the plain
+-// symbol). `pointSize` is the symbol's, at medium weight.
++// `imageChanged` is called with the Downloads button's image whenever it
++// changes (nil: back to the plain symbol). It's drawn as the toolbar draws
++// the symbol: `pointSize` at medium weight, large scale, in the text colour.
+ - (instancetype)initWithProfile:(Profile*)profile
+                        baseSize:(CGFloat)pointSize
+-                   imageChanged:(void (^)(NSImage* toolbarImage,
+-                                          NSImage* sidebarImage))imageChanged;
++                   imageChanged:(void (^)(NSImage* image))imageChanged;
+ // Stops observing (the window is closing).
+ - (void)invalidate;
+ @end
+diff --git a/chrome/browser/ui/webui_browser/safarium_download_indicator_mac.mm b/chrome/browser/ui/webui_browser/safarium_download_indicator_mac.mm
+index b9a2f23504..ca935bd94d 100644
+--- a/chrome/browser/ui/webui_browser/safarium_download_indicator_mac.mm
++++ b/chrome/browser/ui/webui_browser/safarium_download_indicator_mac.mm
+@@ -156,9 +156,8 @@ IndicatorStyle MakeIndicatorStyle(NSImageSymbolConfiguration* config) {
+ @implementation SafariumDownloadIndicator {
+   std::unique_ptr<Observer> _observer;
+   std::unique_ptr<download::AllDownloadItemNotifier> _notifier;
+-  void (^_imageChanged)(NSImage*, NSImage*);
+-  IndicatorStyle _toolbarStyle;
+-  IndicatorStyle _sidebarStyle;
++  void (^_imageChanged)(NSImage*);
++  IndicatorStyle _style;
+   BOOL _active;
+   double _progress;  // 0…1, or < 0 when some sizes are unknown.
+   CFTimeInterval _dropStart;  // 0: not dropping.
+@@ -167,20 +166,18 @@ @implementation SafariumDownloadIndicator {
+ 
+ - (instancetype)initWithProfile:(Profile*)profile
+                        baseSize:(CGFloat)pointSize
+-                   imageChanged:(void (^)(NSImage* toolbarImage,
+-                                          NSImage* sidebarImage))imageChanged {
++                   imageChanged:(void (^)(NSImage* image))imageChanged {
+   if ((self = [super init])) {
+     _imageChanged = [imageChanged copy];
+     NSImageSymbolConfiguration* base = [NSImageSymbolConfiguration
+         configurationWithPointSize:pointSize
+                             weight:NSFontWeightMedium];
+-    // The toolbar draws its symbols at the large scale, and the sidebar
+-    // matches it (ToolbarSymbol).
+-    _toolbarStyle = MakeIndicatorStyle([base
++    // The toolbar draws its symbols at the large scale (and the sidebar
++    // matches it).
++    _style = MakeIndicatorStyle([base
+         configurationByApplyingConfiguration:
+             [NSImageSymbolConfiguration
+                 configurationWithScale:NSImageSymbolScaleLarge]]);
+-    _sidebarStyle = _toolbarStyle;
+     __weak SafariumDownloadIndicator* weakSelf = self;
+     _observer = std::make_unique<Observer>(^(DownloadItem* created) {
+       [weakSelf downloadsChanged:created];
+@@ -265,7 +262,7 @@ - (void)tick {
+ 
+ - (void)redraw {
+   if (!_active && _dropStart == 0) {
+-    _imageChanged(nil, nil);  // The plain symbol.
++    _imageChanged(nil);  // The plain symbol.
+     return;
+   }
+   // A new download: the arrow slides down out of the circle while the next
+@@ -280,17 +277,11 @@ - (void)redraw {
+   }
+   const double spin =
+       std::fmod(CACurrentMediaTime(), kSpinPeriod) / kSpinPeriod;
+-  // The toolbar draws its symbols in full black (white when dark), the
+-  // sidebar in the label colour.
+-  _imageChanged(
+-      [self imageWithStyle:_toolbarStyle
+-                     color:NSColor.textColor
+-                     slide:slide
+-                      spin:spin],
+-      [self imageWithStyle:_sidebarStyle
+-                     color:NSColor.labelColor
+-                     slide:slide
+-                      spin:spin]);
++  // The toolbar draws its symbols in full black (white when dark).
++  _imageChanged([self imageWithStyle:_style
++                               color:NSColor.textColor
++                               slide:slide
++                                spin:spin]);
+ }
+ 
+ - (NSImage*)imageWithStyle:(const IndicatorStyle&)style
+diff --git a/chrome/browser/ui/webui_browser/safarium_tab_bar_host_mac.mm b/chrome/browser/ui/webui_browser/safarium_tab_bar_host_mac.mm
+index abc5c6463c..7858aa75a0 100644
+--- a/chrome/browser/ui/webui_browser/safarium_tab_bar_host_mac.mm
++++ b/chrome/browser/ui/webui_browser/safarium_tab_bar_host_mac.mm
+@@ -101,6 +101,11 @@ NSPoint ScreenPointForMouseEvent(NSEvent* event) {
+ // ~1000pt one). With more tabs the strip fills the free toolbar space.
+ constexpr CGFloat kMaxTabWidthFraction = 0.24;
+ constexpr CGFloat kIconSize = 16;
++// Sidebar symbols when disabled: how much of the text colour, after the
++// button's own dimming, matches the toolbar's disabled symbols (measured
++// against the toolbar's in light and dark mode).
++constexpr CGFloat kDisabledTintLight = 0.6;
++constexpr CGFloat kDisabledTintDark = 0.53;
+ constexpr CGFloat kDimmedAlpha = 0.35;
+ // Measured from a Safari 26 recording: tabs reflow with a fast-start,
+ // critically-damped feel (50% at ~40ms, 95% at ~130ms, settled ~200ms).
+@@ -4553,9 +4558,35 @@ - (void)configureButtonsWithTarget:(id)target;
+ - (void)layoutEditBadges;
+ @end
+ 
++// A sidebar button's symbol in the toolbar's colours: full black (white
++// when dark), and as light as the toolbar's when disabled (the button dims
++// its tint further by itself).
++@interface SafariumSidebarIconButton : NSButton
++@end
++
++@implementation SafariumSidebarIconButton
++
++- (void)setEnabled:(BOOL)enabled {
++  [super setEnabled:enabled];
++  static NSColor* disabled =
++      [NSColor colorWithName:nil
++             dynamicProvider:^NSColor*(NSAppearance* appearance) {
++               const BOOL dark = [[appearance
++                   bestMatchFromAppearancesWithNames:@[
++                     NSAppearanceNameAqua, NSAppearanceNameDarkAqua
++                   ]] isEqualToString:NSAppearanceNameDarkAqua];
++               return [NSColor colorWithWhite:dark ? 1 : 0
++                                        alpha:dark ? kDisabledTintDark
++                                                   : kDisabledTintLight];
++             }];
++  self.contentTintColor = enabled ? NSColor.textColor : disabled;
++}
++
++@end
++
+ // Paint the toolbar-style rollover behind one icon on the shared glass
+ // (before macOS 27; see MakeSidebarGroup).
+-@interface SafariumSidebarButton : NSButton
++@interface SafariumSidebarButton : SafariumSidebarIconButton
+ @end
+ 
+ @implementation SafariumSidebarButton {
+@@ -4622,7 +4653,7 @@ - (void)drawRect:(NSRect)dirtyRect {
+   // macOS 27: plain buttons inside interactive glass (MakeSidebarGroup).
+   Class button_class = [SafariumSidebarButton class];
+   if (@available(macOS 27.0, *)) {
+-    button_class = [NSButton class];
++    button_class = [SafariumSidebarIconButton class];
+   }
+   NSButton* button = [button_class buttonWithImage:image
+                                             target:target
+@@ -4630,7 +4661,7 @@ - (void)drawRect:(NSRect)dirtyRect {
+   button.bordered = NO;
+   button.imagePosition = NSImageOnly;
+   button.imageScaling = NSImageScaleProportionallyDown;
+-  button.contentTintColor = NSColor.labelColor;
++  button.enabled = YES;  // Sets the tint (SafariumSidebarIconButton).
+   button.toolTip = label;
+   button.accessibilityLabel = label;
+   return button;
+@@ -5710,27 +5741,23 @@ - (void)setController:(safarium::TabBarController*)controller {
+     _downloadIndicator = [[SafariumDownloadIndicator alloc]
+         initWithProfile:controller->GetProfile()
+                baseSize:14
+-           imageChanged:^(NSImage* toolbarImage, NSImage* sidebarImage) {
+-             [weakSelf setDownloadsImage:toolbarImage
+-                            sidebarImage:sidebarImage];
++           imageChanged:^(NSImage* image) {
++             [weakSelf setDownloadsImage:image];
+            }];
+   }
+ }
+ 
+-// The Downloads button's images in the toolbar and the sidebar (nil: the
++// The Downloads button's image in the toolbar and the sidebar (nil: the
+ // plain symbol).
+-- (void)setDownloadsImage:(NSImage*)toolbarImage
+-             sidebarImage:(NSImage*)sidebarImage {
+-  _downloadsImage = toolbarImage;
++- (void)setDownloadsImage:(NSImage*)image {
++  _downloadsImage = image;
+   const NSUInteger index = [self indexOfToolbarItem:kDownloadsItem];
+   if (index != NSNotFound) {
+     _toolbar.items[index].image =
+-        toolbarImage
+-            ?: Symbol(@"arrow.down.circle", 14, NSFontWeightMedium);
++        image ?: Symbol(@"arrow.down.circle", 14, NSFontWeightMedium);
+   }
+-  _sidebar.downloads.image =
+-      sidebarImage ? CenteredOnAlignmentRect(sidebarImage)
+-                   : ToolbarSymbol(@"arrow.down.circle");
++  _sidebar.downloads.image = image ? CenteredOnAlignmentRect(image)
++                                   : ToolbarSymbol(@"arrow.down.circle");
+ }
+ 
+ - (void)dealloc {
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,0 +1,333 @@
+From b71b82ac37dd390684c38147b6c30c2622ec0c62 Mon Sep 17 00:00:00 2001
+From: Longwei Yang <19267252+Longwei-Yang@users.noreply.github.com>
+Date: Thu, 26 Nov 2026 12:07:55 -0500
+Subject: [PATCH 57/63] Safarium: Downloads animation at the toolbar's symbol
+ size and colour
+
+The horizontal toolbar draws symbol images at the large symbol scale and
+in full black (white when dark), but shows other images as they are, so
+the animated image came out about a fifth smaller and greyer than the
+plain button. The indicator now draws one image for the toolbar (large
+scale, text colour) and one for the sidebar (medium, label colour), and
+measures where each one's circle is by drawing it once instead of
+assuming a fixed offset.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../safarium_download_indicator.h             |   8 +-
+ .../safarium_download_indicator_mac.mm        | 152 ++++++++++++++----
+ .../safarium_tab_bar_host_mac.mm              |  20 +--
+ 3 files changed, 133 insertions(+), 47 deletions(-)
+
+diff --git a/chrome/browser/ui/webui_browser/safarium_download_indicator.h b/chrome/browser/ui/webui_browser/safarium_download_indicator.h
+index efe738b969..064e234ed3 100644
+--- a/chrome/browser/ui/webui_browser/safarium_download_indicator.h
++++ b/chrome/browser/ui/webui_browser/safarium_download_indicator.h
+@@ -14,11 +14,13 @@
+ class Profile;
+ 
+ @interface SafariumDownloadIndicator : NSObject
+-// `imageChanged` is called with the Downloads button's image whenever it
+-// changes (nil: back to the plain symbol).
++// `imageChanged` is called with the Downloads button's images, for the
++// toolbar and for the sidebar, whenever they change (nil: back to the plain
++// symbol). `pointSize` is the symbol's, at medium weight.
+ - (instancetype)initWithProfile:(Profile*)profile
+                        baseSize:(CGFloat)pointSize
+-                   imageChanged:(void (^)(NSImage* image))imageChanged;
++                   imageChanged:(void (^)(NSImage* toolbarImage,
++                                          NSImage* sidebarImage))imageChanged;
+ // Stops observing (the window is closing).
+ - (void)invalidate;
+ @end
+diff --git a/chrome/browser/ui/webui_browser/safarium_download_indicator_mac.mm b/chrome/browser/ui/webui_browser/safarium_download_indicator_mac.mm
+index 0556f7dae2..b283c826f7 100644
+--- a/chrome/browser/ui/webui_browser/safarium_download_indicator_mac.mm
++++ b/chrome/browser/ui/webui_browser/safarium_download_indicator_mac.mm
+@@ -4,6 +4,7 @@
+ 
+ #import "chrome/browser/ui/webui_browser/safarium_download_indicator.h"
+ 
++#include <algorithm>
+ #include <cmath>
+ #include <memory>
+ #include <vector>
+@@ -56,18 +57,84 @@ bool IsShown(DownloadItem* item) {
+ // coloured separately (clear hides a layer). Drawing the real symbol keeps
+ // the arrow and circle exactly as in the plain button image, which macOS
+ // places slightly off the image's centre.
+-NSImage* DownloadsSymbol(CGFloat size, NSColor* arrow, NSColor* circle) {
++NSImage* DownloadsSymbol(NSImageSymbolConfiguration* base,
++                         NSColor* arrow,
++                         NSColor* circle) {
+   NSImage* image = [NSImage imageWithSystemSymbolName:@"arrow.down.circle"
+                              accessibilityDescription:nil];
+-  NSImageSymbolConfiguration* config = [[NSImageSymbolConfiguration
+-      configurationWithPointSize:size
+-                          weight:NSFontWeightMedium]
++  NSImageSymbolConfiguration* config = [base
+       configurationByApplyingConfiguration:
+           [NSImageSymbolConfiguration
+               configurationWithPaletteColors:@[ arrow, circle ]]];
+   return [image imageWithSymbolConfiguration:config];
+ }
+ 
++// One rendering of the button: the symbol at a configuration, with where
++// its circle actually is. macOS doesn't centre the glyph in the image (at
++// 14pt medium its circle sits half a point below-left of the image's
++// centre), so the circle is measured once by drawing it.
++struct IndicatorStyle {
++  NSImageSymbolConfiguration* config;
++  NSSize size;
++  NSRect alignment_rect;
++  NSPoint circle_center;  // In the image, y up.
++  CGFloat circle_radius;  // Outer edge of the stroke.
++};
++
++IndicatorStyle MakeIndicatorStyle(NSImageSymbolConfiguration* config) {
++  IndicatorStyle style;
++  style.config = config;
++  NSImage* circle =
++      DownloadsSymbol(config, NSColor.clearColor, NSColor.blackColor);
++  style.size = circle.size;
++  style.alignment_rect = circle.alignmentRect;
++  constexpr int kScale = 4;
++  NSBitmapImageRep* rep = [[NSBitmapImageRep alloc]
++      initWithBitmapDataPlanes:nullptr
++                    pixelsWide:std::ceil(style.size.width * kScale)
++                    pixelsHigh:std::ceil(style.size.height * kScale)
++                 bitsPerSample:8
++               samplesPerPixel:4
++                      hasAlpha:YES
++                      isPlanar:NO
++                colorSpaceName:NSDeviceRGBColorSpace
++                   bytesPerRow:0
++                  bitsPerPixel:0];
++  rep.size = style.size;
++  [NSGraphicsContext saveGraphicsState];
++  NSGraphicsContext.currentContext =
++      [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
++  [circle drawInRect:NSMakeRect(0, 0, style.size.width, style.size.height)];
++  [NSGraphicsContext restoreGraphicsState];
++  // The ring's centroid is its centre; its extent gives the radius.
++  double sum = 0, sx = 0, sy = 0;
++  NSInteger left = rep.pixelsWide, right = -1;
++  const NSInteger height = rep.pixelsHigh;
++  for (NSInteger y = 0; y < height; ++y) {
++    for (NSInteger x = 0; x < rep.pixelsWide; ++x) {
++      NSUInteger pixel[4];
++      [rep getPixel:pixel atX:x y:y];
++      const double a = pixel[3] / 255.0;
++      sum += a;
++      sx += a * (x + 0.5);
++      sy += a * (height - y - 0.5);  // Rows run top down.
++      if (a > 0.5) {
++        left = std::min(left, x);
++        right = std::max(right, x);
++      }
++    }
++  }
++  if (sum > 0 && right >= left) {
++    style.circle_center = NSMakePoint(sx / sum / kScale, sy / sum / kScale);
++    style.circle_radius = (right - left + 1) / 2.0 / kScale;
++  } else {
++    style.circle_center =
++        NSMakePoint(style.size.width / 2, style.size.height / 2);
++    style.circle_radius = std::min(style.size.width, style.size.height) / 2;
++  }
++  return style;
++}
++
+ // A pie slice from 12 o'clock, clockwise, covering `fraction` of a turn
+ // (rotated by `turn`), large enough to hold the symbol's circle.
+ NSBezierPath* Wedge(NSPoint center, CGFloat radius, double turn,
+@@ -89,10 +156,9 @@ bool IsShown(DownloadItem* item) {
+ @implementation SafariumDownloadIndicator {
+   std::unique_ptr<Observer> _observer;
+   std::unique_ptr<download::AllDownloadItemNotifier> _notifier;
+-  void (^_imageChanged)(NSImage*);
+-  CGFloat _pointSize;
+-  NSSize _size;
+-  NSRect _alignmentRect;  // The plain symbol's, so buttons place both alike.
++  void (^_imageChanged)(NSImage*, NSImage*);
++  IndicatorStyle _toolbarStyle;
++  IndicatorStyle _sidebarStyle;
+   BOOL _active;
+   double _progress;  // 0…1, or < 0 when some sizes are unknown.
+   CFTimeInterval _dropStart;  // 0: not dropping.
+@@ -101,18 +167,20 @@ @implementation SafariumDownloadIndicator {
+ 
+ - (instancetype)initWithProfile:(Profile*)profile
+                        baseSize:(CGFloat)pointSize
+-                   imageChanged:(void (^)(NSImage* image))imageChanged {
++                   imageChanged:(void (^)(NSImage* toolbarImage,
++                                          NSImage* sidebarImage))imageChanged {
+   if ((self = [super init])) {
+     _imageChanged = [imageChanged copy];
+-    _pointSize = pointSize;
+-    NSImage* base = [[NSImage imageWithSystemSymbolName:@"arrow.down.circle"
+-                                accessibilityDescription:nil]
+-        imageWithSymbolConfiguration:
++    NSImageSymbolConfiguration* base = [NSImageSymbolConfiguration
++        configurationWithPointSize:pointSize
++                            weight:NSFontWeightMedium];
++    // The toolbar draws its symbols at the large scale; the sidebar's
++    // buttons show them as they are.
++    _toolbarStyle = MakeIndicatorStyle([base
++        configurationByApplyingConfiguration:
+             [NSImageSymbolConfiguration
+-                configurationWithPointSize:pointSize
+-                                    weight:NSFontWeightMedium]];
+-    _size = base.size;
+-    _alignmentRect = base.alignmentRect;
++                configurationWithScale:NSImageSymbolScaleLarge]]);
++    _sidebarStyle = MakeIndicatorStyle(base);
+     __weak SafariumDownloadIndicator* weakSelf = self;
+     _observer = std::make_unique<Observer>(^(DownloadItem* created) {
+       [weakSelf downloadsChanged:created];
+@@ -197,7 +265,7 @@ - (void)tick {
+ 
+ - (void)redraw {
+   if (!_active && _dropStart == 0) {
+-    _imageChanged(nil);  // The plain symbol.
++    _imageChanged(nil, nil);  // The plain symbol.
+     return;
+   }
+   // A new download: the arrow slides down out of the circle while the next
+@@ -212,56 +280,70 @@ - (void)redraw {
+   }
+   const double spin =
+       std::fmod(CACurrentMediaTime(), kSpinPeriod) / kSpinPeriod;
++  // The toolbar draws its symbols in full black (white when dark), the
++  // sidebar in the label colour.
++  _imageChanged(
++      [self imageWithStyle:_toolbarStyle
++                     color:NSColor.textColor
++                     slide:slide
++                      spin:spin],
++      [self imageWithStyle:_sidebarStyle
++                     color:NSColor.labelColor
++                     slide:slide
++                      spin:spin]);
++}
++
++- (NSImage*)imageWithStyle:(const IndicatorStyle&)style
++                     color:(NSColor*)color
++                     slide:(double)slide
++                      spin:(double)spin {
+   const BOOL active = _active;
+   const double progress = _progress;
+-  const CGFloat pointSize = _pointSize;
+-  const NSSize size = _size;
++  NSImageSymbolConfiguration* config = style.config;
++  const NSPoint center = style.circle_center;
++  // Inside the circle's stroke, and how far the arrow travels to leave it.
++  const CGFloat inner = style.circle_radius * 0.8;
++  const CGFloat travel = 2 * style.circle_radius;
++  const CGFloat wedge = style.size.width + style.size.height;
+   NSImage* image = [NSImage
+-       imageWithSize:size
++       imageWithSize:style.size
+              flipped:NO
+       drawingHandler:^BOOL(NSRect rect) {
+-        // The symbol's circle is centred about half a point below-left of
+-        // the image's centre (measured at 14pt medium: ink x 1–15, y 1–15).
+-        const NSPoint center =
+-            NSMakePoint(NSMidX(rect) - 0.5, NSMidY(rect) - 0.5);
+-        NSColor* label = NSColor.labelColor;
+         NSColor* clear = NSColor.clearColor;
+         // The symbol's circle: as is, or a faint track under the progress.
+-        [DownloadsSymbol(pointSize, clear,
+-                         active ? [label colorWithAlphaComponent:0.22] : label)
++        [DownloadsSymbol(config, clear,
++                         active ? [color colorWithAlphaComponent:0.22] : color)
+             drawInRect:rect];
+         if (active) {
+           // Progress: the same circle in the accent colour, cut to a wedge.
+           [NSGraphicsContext saveGraphicsState];
+-          [Wedge(center, size.width, progress >= 0 ? 0 : spin,
++          [Wedge(center, wedge, progress >= 0 ? 0 : spin,
+                  progress >= 0 ? MAX(progress, 0.03) : 0.25) addClip];
+-          [DownloadsSymbol(pointSize, clear, NSColor.controlAccentColor)
++          [DownloadsSymbol(config, clear, NSColor.controlAccentColor)
+               drawInRect:rect];
+           [NSGraphicsContext restoreGraphicsState];
+         }
+-        NSImage* arrow = DownloadsSymbol(pointSize, label, clear);
++        NSImage* arrow = DownloadsSymbol(config, color, clear);
+         if (slide < 0) {
+           [arrow drawInRect:rect];
+         } else {
+           // Clipped to the inside of the circle.
+           [NSGraphicsContext saveGraphicsState];
+-          const CGFloat inner = 5.6;
+           [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(center.x - inner,
+                                                              center.y - inner,
+                                                              2 * inner,
+                                                              2 * inner)]
+               addClip];
+-          const CGFloat travel = 2 * inner + 2;
+           [arrow drawInRect:NSOffsetRect(rect, 0, -travel * slide)];
+           [arrow drawInRect:NSOffsetRect(rect, 0, travel * (1 - slide))];
+           [NSGraphicsContext restoreGraphicsState];
+         }
+         return YES;
+       }];
+-  image.alignmentRect = _alignmentRect;
++  image.alignmentRect = style.alignment_rect;
+   image.accessibilityDescription =
+       active ? @"Downloads (downloading)" : @"Downloads";
+-  _imageChanged(image);
++  return image;
+ }
+ 
+ @end
+diff --git a/chrome/browser/ui/webui_browser/safarium_tab_bar_host_mac.mm b/chrome/browser/ui/webui_browser/safarium_tab_bar_host_mac.mm
+index ee97e9421a..fc23428058 100644
+--- a/chrome/browser/ui/webui_browser/safarium_tab_bar_host_mac.mm
++++ b/chrome/browser/ui/webui_browser/safarium_tab_bar_host_mac.mm
+@@ -5616,7 +5616,7 @@ @implementation SafariumToolbarController {
+   __weak SafariumSidebarView* _sidebar;
+   // Downloads button: drop animation and progress ring (nil image: plain).
+   SafariumDownloadIndicator* _downloadIndicator;
+-  NSImage* _downloadsImage;
++  NSImage* _downloadsImage;  // In the toolbar.
+   NSMutableDictionary<NSString*, NSButton*>* _sidebarExtensionButtons;
+   NSMutableDictionary<NSString*, NSButton*>* _sidebarCommandButtons;
+   SafariumSidebarPalette* _sidebarPalette;  // Edit-mode item palette.
+@@ -5668,22 +5668,24 @@ - (void)setController:(safarium::TabBarController*)controller {
+     _downloadIndicator = [[SafariumDownloadIndicator alloc]
+         initWithProfile:controller->GetProfile()
+                baseSize:14
+-           imageChanged:^(NSImage* image) {
+-             [weakSelf setDownloadsImage:image];
++           imageChanged:^(NSImage* toolbarImage, NSImage* sidebarImage) {
++             [weakSelf setDownloadsImage:toolbarImage
++                            sidebarImage:sidebarImage];
+            }];
+   }
+ }
+ 
+-// The Downloads button's image in the toolbar and the sidebar (nil: the
++// The Downloads button's images in the toolbar and the sidebar (nil: the
+ // plain symbol).
+-- (void)setDownloadsImage:(NSImage*)image {
+-  _downloadsImage = image;
+-  NSImage* shown = image ?: Symbol(@"arrow.down.circle", 14, NSFontWeightMedium);
++- (void)setDownloadsImage:(NSImage*)toolbarImage
++             sidebarImage:(NSImage*)sidebarImage {
++  _downloadsImage = toolbarImage;
++  NSImage* plain = Symbol(@"arrow.down.circle", 14, NSFontWeightMedium);
+   const NSUInteger index = [self indexOfToolbarItem:kDownloadsItem];
+   if (index != NSNotFound) {
+-    _toolbar.items[index].image = shown;
++    _toolbar.items[index].image = toolbarImage ?: plain;
+   }
+-  _sidebar.downloads.image = shown;
++  _sidebar.downloads.image = sidebarImage ?: plain;
+ }
+ 
+ - (void)dealloc {
+-- 
+2.54.0 (Apple Git-157)
+

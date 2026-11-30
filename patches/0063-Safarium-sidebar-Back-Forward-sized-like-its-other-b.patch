@@ -1,0 +1,52 @@
+From 816cb08d9d33c2e0e14ae51804ddb52780e12f33 Mon Sep 17 00:00:00 2001
+From: Longwei Yang <19267252+Longwei-Yang@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 14:06:51 -0500
+Subject: [PATCH 63/63] Safarium: sidebar Back/Forward sized like its other
+ buttons
+
+The toolbar's Back/Forward is a segmented pair of 44pt each with a
+divider between them; the sidebar has no divider, so at that width the
+two narrow chevrons sat in a capsule that looked too wide. They now take
+the same width as the sidebar's other buttons (symbol width plus 15pt,
+at least 36pt).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../ui/webui_browser/safarium_tab_bar_host_mac.mm  | 14 +++++---------
+ 1 file changed, 5 insertions(+), 9 deletions(-)
+
+diff --git a/chrome/browser/ui/webui_browser/safarium_tab_bar_host_mac.mm b/chrome/browser/ui/webui_browser/safarium_tab_bar_host_mac.mm
+index 085f223261..b9e38d356c 100644
+--- a/chrome/browser/ui/webui_browser/safarium_tab_bar_host_mac.mm
++++ b/chrome/browser/ui/webui_browser/safarium_tab_bar_host_mac.mm
+@@ -165,12 +165,10 @@ NSPoint ScreenPointForMouseEvent(NSEvent* event) {
+ }
+ 
+ // A sidebar button's width, as NSToolbar sizes its buttons: the symbol's
+-// width plus 15pt, at least 36pt (round when alone); Back and Forward are a
+-// segmented pair of 44pt each. (Measured on the toolbar's items.)
+-CGFloat SidebarButtonWidth(NSButton* button, BOOL navigation) {
+-  if (navigation) {
+-    return 44;
+-  }
++// width plus 15pt, at least 36pt (round when alone; measured on the
++// toolbar's items). Back and Forward too: the toolbar's segmented pair is
++// 44pt each, but without its divider that looks too wide in the sidebar.
++CGFloat SidebarButtonWidth(NSButton* button) {
+   return MAX(kControlHeight, std::ceil(button.image.size.width) + 15);
+ }
+ 
+@@ -5394,9 +5392,7 @@ - (void)layout {
+     NSUInteger piece;
+     NSView* owner;
+   };
+-  auto buttonWidth = [&](NSButton* b) {
+-    return SidebarButtonWidth(b, b == _back || b == _forward);
+-  };
++  auto buttonWidth = [](NSButton* b) { return SidebarButtonWidth(b); };
+   auto widthOf = [&](NSArray<NSButton*>* buttons) {
+     CGFloat w = 0;
+     for (NSButton* b in buttons) {
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,0 +1,244 @@
+From 4c69e99a3a1bbe5401838546feaf325f516104ee Mon Sep 17 00:00:00 2001
+From: Longwei Yang <19267252+Longwei-Yang@users.noreply.github.com>
+Date: Thu, 26 Nov 2026 13:20:00 -0500
+Subject: [PATCH 62/63] Safarium: sidebar button groups wrap instead of running
+ past the edge
+
+A line of the sidebar's toolbar always took its first group, even when
+that group alone was wider than the sidebar, so with the toolbar-wide
+buttons a long group ran past the sidebar's edge. A group too wide for
+a line now keeps the items that fit there and goes on over the next
+lines, each part in a capsule of its own (Back/Forward stays together).
+Editing, dragging in and the buttons themselves work on every part, and
+the parts join up again when the sidebar is widened.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../safarium_tab_bar_host_mac.mm              | 132 ++++++++++++++++--
+ 1 file changed, 117 insertions(+), 15 deletions(-)
+
+diff --git a/chrome/browser/ui/webui_browser/safarium_tab_bar_host_mac.mm b/chrome/browser/ui/webui_browser/safarium_tab_bar_host_mac.mm
+index ab68e7049e..085f223261 100644
+--- a/chrome/browser/ui/webui_browser/safarium_tab_bar_host_mac.mm
++++ b/chrome/browser/ui/webui_browser/safarium_tab_bar_host_mac.mm
+@@ -4729,6 +4729,9 @@ @implementation SafariumSidebarView {
+   BOOL _configured;
+   NSMutableArray<NSView*>* _segmentViews;      // Groups and spacers.
+   NSArray<NSArray<NSView*>*>* _rowViews;       // Parallel to _rows.
++  // A group too wide for a line goes on over the next lines, each part in a
++  // capsule of its own: the group's first view, then these (in order).
++  NSMapTable<NSView*, NSMutableArray<NSView*>*>* _continuations;
+   NSMutableArray<NSButton*>* _badges;          // Edit mode "−" per item.
+   NSView* _dropIndicator;
+   NSInteger _pressIndex;                       // Edit mode press on an item.
+@@ -4850,9 +4853,10 @@ - (void)setRows:(NSArray<NSArray<SafariumSidebarSegment*>*>*)rows {
+     return;
+   }
+   _rows = [rows copy];
+-  for (NSView* view in _segmentViews) {
++  for (NSView* view in [self groupViews]) {
+     [view removeFromSuperview];
+   }
++  _continuations = nil;
+   [_segmentViews removeAllObjects];
+   NSMutableArray<NSArray<NSView*>*>* rowViews = [NSMutableArray array];
+   for (NSArray<SafariumSidebarSegment*>* row in _rows) {
+@@ -4928,7 +4932,7 @@ - (NSRect)frameOfUnit:(NSArray<NSView*>*)unit {
+ 
+ - (NSRect)buttonAreaRect {
+   NSRect area = NSZeroRect;
+-  for (NSView* view in _segmentViews) {
++  for (NSView* view in [self groupViews]) {
+     if (!view.hidden) {
+       area = NSUnionRect(area, view.frame);
+     }
+@@ -4936,6 +4940,34 @@ - (NSRect)buttonAreaRect {
+   return area;
+ }
+ 
++// The segments' views (groups and spacers) and the groups' continuation
++// capsules.
++- (NSArray<NSView*>*)groupViews {
++  NSMutableArray<NSView*>* views = [_segmentViews mutableCopy];
++  for (NSView* group in _continuations) {
++    [views addObjectsFromArray:[_continuations objectForKey:group]];
++  }
++  return views;
++}
++
++// The capsule holding part `piece` (from 1) of `group`'s buttons.
++- (NSView*)continuationOfGroup:(NSView*)group piece:(NSUInteger)piece {
++  if (!_continuations) {
++    _continuations = [NSMapTable strongToStrongObjectsMapTable];
++  }
++  NSMutableArray<NSView*>* views = [_continuations objectForKey:group];
++  if (!views) {
++    views = [NSMutableArray array];
++    [_continuations setObject:views forKey:group];
++  }
++  while (views.count < piece) {
++    NSView* view = MakeSidebarGroup(@[]);
++    [self addSubview:view positioned:NSWindowBelow relativeTo:group];
++    [views addObject:view];
++  }
++  return views[piece - 1];
++}
++
+ - (void)setEditing:(BOOL)editing {
+   if (_editing == editing) {
+     return;
+@@ -5008,7 +5040,7 @@ - (NSView*)hitTest:(NSPoint)point {
+     return hit;
+   }
+   const NSPoint p = [self convertPoint:point fromView:self.superview];
+-  for (NSView* view in _segmentViews) {
++  for (NSView* view in [self groupViews]) {
+     if (!view.hidden && NSPointInRect(p, view.frame)) {
+       return self;
+     }
+@@ -5168,7 +5200,7 @@ - (void)draggingSession:(NSDraggingSession*)session
+            endedAtPoint:(NSPoint)screenPoint
+               operation:(NSDragOperation)operation {
+   _draggingItem = NO;
+-  for (NSView* view in _segmentViews) {
++  for (NSView* view in [self groupViews]) {
+     view.alphaValue = 1;
+     for (NSView* v in SidebarGroupContent(view).subviews) {
+       v.alphaValue = 1;
+@@ -5355,7 +5387,24 @@ - (void)layout {
+     CGFloat width;  // Groups.
+     BOOL flexible;
+     BOOL group;
++    // Groups: the buttons in this part, their item indexes, which part
++    // (0: the group's own view), and the group's own view.
++    NSArray<NSButton*>* buttons;
++    NSArray<NSNumber*>* indexes;
++    NSUInteger piece;
++    NSView* owner;
++  };
++  auto buttonWidth = [&](NSButton* b) {
++    return SidebarButtonWidth(b, b == _back || b == _forward);
+   };
++  auto widthOf = [&](NSArray<NSButton*>* buttons) {
++    CGFloat w = 0;
++    for (NSButton* b in buttons) {
++      w += buttonWidth(b);
++    }
++    return w;
++  };
++  NSMutableSet<NSView*>* usedContinuations = [NSMutableSet set];
+   _lines.clear();
+   CGFloat y = headerY;
+   BOOL firstLine = YES;
+@@ -5366,19 +5415,14 @@ - (void)layout {
+       SafariumSidebarSegment* segment = _rows[r][s];
+       NSView* view = _rowViews[r][s];
+       if (segment.kind == kSidebarSegmentGroup) {
+-        CGFloat bx = 0;
+-        for (NSButton* b in segment.buttons) {
+-          const CGFloat w = SidebarButtonWidth(b, b == _back || b == _forward);
+-          b.frame = NSMakeRect(bx, padding, w, button);
+-          bx += w;
+-        }
+-        elements.push_back({view, bx, NO, YES});
++        elements.push_back({view, widthOf(segment.buttons), NO, YES,
++                            segment.buttons, segment.indexes, 0, view});
+         hasGroup = YES;
+       } else {
+         view.hidden = !_editing;
+         view.needsDisplay = YES;
+-        elements.push_back(
+-            {view, 0, segment.kind == kSidebarSegmentFlexible, NO});
++        elements.push_back({view, 0, segment.kind == kSidebarSegmentFlexible,
++                            NO, nil, nil, 0, nil});
+       }
+     }
+     if (!hasGroup) {
+@@ -5404,10 +5448,48 @@ - (void)layout {
+       int flexibleCount = 0;
+       size_t end = start;
+       for (; end < elements.size(); ++end) {
+-        const Element& e = elements[end];
++        const Element e = elements[end];
+         if (e.group) {
+           const CGFloat add = e.width + (groups ? gap : 0);
+-          if (groups && x0 + used + add > rightEdge) {
++          if (x0 + used + add > rightEdge) {
++            if (groups) {
++              break;
++            }
++            // Too wide even alone: keep the items that fit on this line
++            // (at least one) and go on with the rest on the next.
++            NSUInteger n = 0;
++            CGFloat w = 0;
++            while (n < e.buttons.count) {
++              NSUInteger m = n;
++              CGFloat unit = 0;
++              while (m < e.buttons.count &&
++                     e.indexes[m].integerValue == e.indexes[n].integerValue) {
++                unit += buttonWidth(e.buttons[m]);
++                ++m;
++              }
++              if (n > 0 && x0 + w + unit > rightEdge) {
++                break;
++              }
++              w += unit;
++              n = m;
++            }
++            if (n < e.buttons.count) {
++              const NSRange head = NSMakeRange(0, n);
++              const NSRange tail = NSMakeRange(n, e.buttons.count - n);
++              Element rest = e;
++              rest.buttons = [e.buttons subarrayWithRange:tail];
++              rest.indexes = [e.indexes subarrayWithRange:tail];
++              rest.width = widthOf(rest.buttons);
++              rest.piece = e.piece + 1;
++              rest.view = [self continuationOfGroup:e.owner piece:rest.piece];
++              elements[end].buttons = [e.buttons subarrayWithRange:head];
++              elements[end].indexes = [e.indexes subarrayWithRange:head];
++              elements[end].width = w;
++              elements.insert(elements.begin() + end + 1, rest);
++            }
++            used += elements[end].width;
++            ++groups;
++            ++end;
+             break;
+           }
+           used += add;
+@@ -5425,6 +5507,21 @@ - (void)layout {
+         if (e.group) {
+           x += placed ? gap : 0;
+           e.view.frame = NSMakeRect(x, y, e.width, size);
++          e.view.hidden = NO;
++          if (e.piece) {
++            [usedContinuations addObject:e.view];
++          }
++          NSView* content = SidebarGroupContent(e.view);
++          CGFloat bx = 0;
++          for (NSButton* b in e.buttons) {
++            if (b.superview != content) {
++              [b removeFromSuperview];
++              [content addSubview:b];
++            }
++            const CGFloat w = buttonWidth(b);
++            b.frame = NSMakeRect(bx, padding, w, button);
++            bx += w;
++          }
+           x += e.width;
+           placed = YES;
+         } else {
+@@ -5461,6 +5558,11 @@ - (void)layout {
+       start = end;
+     }
+   }
++  for (NSView* group in _continuations) {
++    for (NSView* view in [_continuations objectForKey:group]) {
++      view.hidden = ![usedContinuations containsObject:view];
++    }
++  }
+   _buttonsBottom = y + size;
+   [self.window invalidateCursorRectsForView:self];
+   [self layoutEditBadges];
+-- 
+2.54.0 (Apple Git-157)
+
